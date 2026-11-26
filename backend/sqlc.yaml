@@ -12,3 +12,8 @@ sql:
         emit_interface: false
         emit_json_tags: false
         emit_empty_slices: true
+        overrides:
+          # Our timestamp columns are NOT NULL, so plain time.Time is enough;
+          # pgtype.Timestamptz (with a Valid flag) is only needed for nullable ones.
+          - db_type: timestamptz
+            go_type: time.Time

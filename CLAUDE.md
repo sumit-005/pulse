@@ -25,7 +25,8 @@ Pulse is a website uptime and incident platform. It is a **learning project**: t
 
 ```bash
 docker compose up -d                       # Postgres (infrastructure only)
-cd backend && go run ./cmd/api             # API on :8080
+make api                                   # API on :8080 (sets DATABASE_URL for local Postgres)
+make migrate-up                            # apply migrations; make sqlc regenerates Go from SQL
 pnpm --filter @pulse/dashboard dev         # dashboard on :5173, proxies /api -> :8080
 cd backend && go test -race ./...          # Go tests
 pnpm typecheck && pnpm test                # frontend checks

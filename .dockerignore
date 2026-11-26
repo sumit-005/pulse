@@ -1,0 +1,9 @@
+# Used when the build context is the repo root (frontend images)
+**/node_modules
+**/dist
+**/.turbo
+.git
+backend
+docs
+*.log
+.env

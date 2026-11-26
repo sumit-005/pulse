@@ -1,0 +1,4 @@
+@import "tailwindcss";
+
+/* Let Tailwind see the classes used inside the shared design system package */
+@source "../../../packages/ui/src";

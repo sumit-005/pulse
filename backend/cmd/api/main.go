@@ -13,6 +13,8 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5/pgxpool"
+
+	"github.com/sumit-005/pulse/backend/internal/store"
 )
 
 // main stays tiny: set up the shutdown signal, call run, turn an error into an exit code.
@@ -102,5 +104,8 @@ func newRouter(pool *pgxpool.Pool) http.Handler {
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /healthz", handleHealthz)
 	mux.HandleFunc("GET /readyz", handleReadyz(pool))
+
+	st := store.New(pool)
+	mux.HandleFunc("POST /auth/signup", handleSignup(st))
 	return mux
 }

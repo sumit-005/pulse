@@ -3,6 +3,8 @@
 # Local dev database (matches docker-compose.yml). Override with `make migrate-up DATABASE_URL=...`.
 DATABASE_URL ?= postgres://pulse:pulse@localhost:5432/pulse?sslmode=disable
 MIGRATIONS   := backend/db/migrations
+# Development-only signing key. Real environments set their own secret.
+JWT_SECRET   ?= dev-only-jwt-secret-change-me-0123456789
 
 .PHONY: help infra infra-down api dashboard full full-down test lint \
         migrate-new migrate-up migrate-down migrate-version sqlc psql
@@ -19,7 +21,7 @@ infra-down: ## Stop Docker infrastructure (keeps data)
 	docker compose down
 
 api: ## Run the Go API on :8080
-	cd backend && DATABASE_URL='$(DATABASE_URL)' go run ./cmd/api
+	cd backend && DATABASE_URL='$(DATABASE_URL)' JWT_SECRET='$(JWT_SECRET)' go run ./cmd/api
 
 dashboard: ## Run the dashboard on :5173
 	pnpm --filter @pulse/dashboard dev

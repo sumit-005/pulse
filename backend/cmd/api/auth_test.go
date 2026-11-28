@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -8,7 +9,9 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 
+	"github.com/sumit-005/pulse/backend/internal/auth"
 	"github.com/sumit-005/pulse/backend/internal/db"
 	"github.com/sumit-005/pulse/backend/internal/store"
 )
@@ -166,5 +169,110 @@ func TestDefaultOrgName(t *testing.T) {
 		if got := defaultOrgName(tt.name, tt.email); got != tt.want {
 			t.Errorf("defaultOrgName(%q, %q) = %q, want %q", tt.name, tt.email, got, tt.want)
 		}
+	}
+}
+
+// ---- Login ----
+
+type fakeLoginStore struct {
+	user         db.User
+	getErr       error
+	storeErr     error
+	storedUserID int64
+	storedHash   []byte
+}
+
+func (f *fakeLoginStore) GetUserByEmail(ctx context.Context, email string) (db.User, error) {
+	if f.getErr != nil {
+		return db.User{}, f.getErr
+	}
+	return f.user, nil
+}
+
+func (f *fakeLoginStore) CreateRefreshToken(ctx context.Context, userID int64, hash []byte, expiresAt time.Time) error {
+	f.storedUserID = userID
+	f.storedHash = hash
+	return f.storeErr
+}
+
+func TestHandleLogin(t *testing.T) {
+	// One real bcrypt hash shared by all cases: hashing is slow on purpose.
+	hash, err := auth.HashPassword("secret123")
+	if err != nil {
+		t.Fatal(err)
+	}
+	user := db.User{ID: 5, Email: "sumit@example.com", PasswordHash: hash, Name: "Sumit"}
+
+	tokens, err := auth.NewTokenIssuer([]byte(strings.Repeat("k", 32)))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	tests := []struct {
+		name       string
+		body       string
+		getErr     error
+		storeErr   error
+		wantStatus int
+		wantCode   string
+	}{
+		{name: "correct password", body: `{"email":"sumit@example.com","password":"secret123"}`, wantStatus: http.StatusOK},
+		{name: "wrong password", body: `{"email":"sumit@example.com","password":"nope12345"}`, wantStatus: http.StatusUnauthorized, wantCode: "invalid_credentials"},
+		{name: "unknown email", body: `{"email":"ghost@example.com","password":"secret123"}`, getErr: store.ErrNotFound, wantStatus: http.StatusUnauthorized, wantCode: "invalid_credentials"},
+		{name: "missing password", body: `{"email":"sumit@example.com"}`, wantStatus: http.StatusUnprocessableEntity, wantCode: "validation_failed"},
+		{name: "not JSON", body: `{`, wantStatus: http.StatusBadRequest, wantCode: "invalid_json"},
+		{name: "database down", body: `{"email":"sumit@example.com","password":"secret123"}`, getErr: errors.New("conn refused"), wantStatus: http.StatusInternalServerError, wantCode: "internal"},
+		{name: "refresh token not saved", body: `{"email":"sumit@example.com","password":"secret123"}`, storeErr: errors.New("disk full"), wantStatus: http.StatusInternalServerError, wantCode: "internal"},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			fake := &fakeLoginStore{user: user, getErr: tt.getErr, storeErr: tt.storeErr}
+			req := httptest.NewRequest(http.MethodPost, "/auth/login", strings.NewReader(tt.body))
+			rec := httptest.NewRecorder()
+
+			handleLogin(fake, tokens, true)(rec, req)
+
+			if rec.Code != tt.wantStatus {
+				t.Fatalf("status = %d, want %d; body: %s", rec.Code, tt.wantStatus, rec.Body)
+			}
+
+			if tt.wantCode != "" {
+				var errResp errorResponse
+				if err := json.NewDecoder(rec.Body).Decode(&errResp); err != nil {
+					t.Fatalf("decode error body: %v", err)
+				}
+				if errResp.Error.Code != tt.wantCode {
+					t.Errorf("code = %q, want %q", errResp.Error.Code, tt.wantCode)
+				}
+				if len(rec.Result().Cookies()) != 0 {
+					t.Error("a failed login must not set a cookie")
+				}
+				return
+			}
+
+			// Success: the access token must belong to user 5.
+			var resp loginResponse
+			if err := json.NewDecoder(rec.Body).Decode(&resp); err != nil {
+				t.Fatalf("decode body: %v", err)
+			}
+			gotID, err := tokens.ParseAccessToken(resp.AccessToken)
+			if err != nil || gotID != 5 {
+				t.Errorf("access token user = %d, err = %v; want 5", gotID, err)
+			}
+
+			// The refresh cookie must be locked down, and its hash saved in the store.
+			cookies := rec.Result().Cookies()
+			if len(cookies) != 1 || cookies[0].Name != refreshCookieName {
+				t.Fatalf("cookies = %v, want one %s cookie", cookies, refreshCookieName)
+			}
+			c := cookies[0]
+			if !c.HttpOnly || !c.Secure || c.SameSite != http.SameSiteStrictMode {
+				t.Errorf("cookie flags: HttpOnly=%v Secure=%v SameSite=%v", c.HttpOnly, c.Secure, c.SameSite)
+			}
+			if fake.storedUserID != 5 || !bytes.Equal(fake.storedHash, auth.HashRefreshToken(c.Value)) {
+				t.Error("stored refresh token hash doesn't match the cookie")
+			}
+		})
 	}
 }

@@ -27,6 +27,17 @@ func HashPassword(password string) (string, error) {
 	return string(hash), nil
 }
 
+// dummyHash is a real cost-12 bcrypt hash of a throwaway string. See WasteTime.
+const dummyHash = "$2a$12$1.fQLmYBAXITo2BK2lYkbeP/XUwPVZkWAzak1.6bndEPtCoivZEJ2"
+
+// WasteTime does a bcrypt comparison that always fails, taking as long as a real one.
+// Login calls it when the email doesn't exist. Without it, "unknown email" answers in
+// ~1 ms while "wrong password" takes ~250 ms, and an attacker could time the responses
+// to learn which emails have accounts (user enumeration).
+func WasteTime(password string) {
+	_ = bcrypt.CompareHashAndPassword([]byte(dummyHash), []byte(password))
+}
+
 // CheckPassword reports whether password matches hash.
 // A mismatch is (false, nil); only a broken hash is an error.
 func CheckPassword(hash, password string) (bool, error) {

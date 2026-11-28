@@ -14,6 +14,7 @@ import (
 
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	"github.com/sumit-005/pulse/backend/internal/auth"
 	"github.com/sumit-005/pulse/backend/internal/store"
 )
 
@@ -42,6 +43,13 @@ func run(ctx context.Context, getenv func(string) string) error {
 	if addr == "" {
 		addr = ":8080"
 	}
+	tokens, err := auth.NewTokenIssuer([]byte(getenv("JWT_SECRET")))
+	if err != nil {
+		return fmt.Errorf("JWT_SECRET: %w", err)
+	}
+	// Secure cookies by default; only an explicit "false" turns it off
+	// (needed for browsers that don't treat http://localhost as secure).
+	secureCookies := getenv("COOKIE_SECURE") != "false"
 
 	// A pool keeps a set of open connections and lends one to each query.
 	// Opening a fresh Postgres connection per request would cost a TCP + auth
@@ -63,7 +71,7 @@ func run(ctx context.Context, getenv func(string) string) error {
 
 	srv := &http.Server{
 		Addr:              addr,
-		Handler:           newRouter(pool),
+		Handler:           newRouter(pool, tokens, secureCookies),
 		ReadHeaderTimeout: 5 * time.Second,
 	}
 
@@ -100,12 +108,13 @@ func run(ctx context.Context, getenv func(string) string) error {
 }
 
 // newRouter wires every route in one place, so the full API surface is easy to see.
-func newRouter(pool *pgxpool.Pool) http.Handler {
+func newRouter(pool *pgxpool.Pool, tokens *auth.TokenIssuer, secureCookies bool) http.Handler {
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /healthz", handleHealthz)
 	mux.HandleFunc("GET /readyz", handleReadyz(pool))
 
 	st := store.New(pool)
 	mux.HandleFunc("POST /auth/signup", handleSignup(st))
+	mux.HandleFunc("POST /auth/login", handleLogin(st, tokens, secureCookies))
 	return mux
 }

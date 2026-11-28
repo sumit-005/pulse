@@ -8,12 +8,14 @@ Pulse is a website uptime and incident platform. It is a **learning project**: t
 - Prefer clear, idiomatic code over clever code, with comments where a reader learning Go would get stuck.
 - Add a technology only when the plan says it is needed. No GraphQL, queues or micro-frontends early.
 - After each feature: tests, then a short decision record in `docs/decisions/` if a real choice was made.
+- Keep a guide per week in `docs/guides/` (e.g. `week-2-database-and-auth.md`): what was built, the background, why it's done this way, alternatives, gotchas. Update it as each chunk lands.
 - Keep explanations short and concrete. Point out Go idioms and common mistakes.
 
 ## Current status
 
 - Phase 1, Week 1 done: `GET /healthz` server with graceful shutdown, Postgres in Docker, dashboard calling the API through the Vite proxy.
-- Next: Week 2 — migrations (golang-migrate), sqlc + pgx, users and organizations, JWT auth, auth middleware, table-driven handler tests.
+- Week 2 chunks done: (1) migrations for organizations, users, memberships; (2) sqlc queries + pgx; (3) pgxpool, `/healthz` liveness vs `/readyz` readiness; (4) `POST /auth/signup` (bcrypt, one transaction, consistent error format); (5) `POST /auth/login` (JWT access token 15 min, hashed refresh token in an httpOnly cookie, timing-safe). Chunk 5 and `backend/requests.http` were left uncommitted while the owner reviews the code.
+- Next: chunk 6 — auth middleware (user ID in context), `GET /me`, `POST /auth/refresh` (rotate the refresh token), `POST /auth/logout`. Then Week 3.
 
 ## Stack
 

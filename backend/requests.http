@@ -1,0 +1,55 @@
+# Pulse API requests.
+# Needs the "REST Client" extension (humao.rest-client) in VS Code.
+# Start the API first (`make api` from the repo root), then click "Send Request" above any request.
+# Requests are separated by ###.
+
+@baseUrl = http://localhost:8080
+@email = sumit@example.com
+@password = secret123
+
+### Liveness: is the process up?
+GET {{baseUrl}}/healthz
+
+### Readiness: can it reach the database?
+GET {{baseUrl}}/readyz
+
+### Sign up (a second run gives 409 email_taken)
+POST {{baseUrl}}/auth/signup
+Content-Type: application/json
+
+{
+  "email": "{{email}}",
+  "password": "{{password}}",
+  "name": "Sumit"
+}
+
+### Sign up with invalid input (422, every bad field listed)
+POST {{baseUrl}}/auth/signup
+Content-Type: application/json
+
+{
+  "email": "not-an-email",
+  "password": "short"
+}
+
+### Log in. "@name login" saves the response so later requests can use the token.
+# @name login
+POST {{baseUrl}}/auth/login
+Content-Type: application/json
+
+{
+  "email": "{{email}}",
+  "password": "{{password}}"
+}
+
+### Log in with a wrong password (401)
+POST {{baseUrl}}/auth/login
+Content-Type: application/json
+
+{
+  "email": "{{email}}",
+  "password": "wrong-password"
+}
+
+# The access token from the login above, reused by protected endpoints (coming in chunk 6):
+@accessToken = {{login.response.body.accessToken}}

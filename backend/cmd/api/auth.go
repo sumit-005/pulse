@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/sumit-005/pulse/backend/internal/auth"
+	"github.com/sumit-005/pulse/backend/internal/db"
 	"github.com/sumit-005/pulse/backend/internal/store"
 )
 
@@ -140,4 +141,126 @@ func defaultOrgName(name, email string) string {
 	}
 	local, _, _ := strings.Cut(email, "@")
 	return local + "'s organization"
+}
+
+// ---- Login ----
+
+// loginStore is what the login handler needs from the data layer.
+type loginStore interface {
+	GetUserByEmail(ctx context.Context, email string) (db.User, error)
+	CreateRefreshToken(ctx context.Context, userID int64, tokenHash []byte, expiresAt time.Time) error
+}
+
+// accessTokenIssuer is what login needs from *auth.TokenIssuer.
+type accessTokenIssuer interface {
+	IssueAccessToken(userID int64) (string, time.Time, error)
+}
+
+type loginRequest struct {
+	Email    string `json:"email"`
+	Password string `json:"password"`
+}
+
+type loginResponse struct {
+	AccessToken string    `json:"accessToken"`
+	TokenType   string    `json:"tokenType"` // always "Bearer": how to send it back
+	ExpiresAt   time.Time `json:"expiresAt"`
+	User        userJSON  `json:"user"`
+}
+
+const refreshCookieName = "pulse_refresh"
+
+func handleLogin(users loginStore, tokens accessTokenIssuer, secureCookies bool) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		r.Body = http.MaxBytesReader(w, r.Body, 1<<20)
+
+		var req loginRequest
+		dec := json.NewDecoder(r.Body)
+		dec.DisallowUnknownFields()
+		if err := dec.Decode(&req); err != nil {
+			writeError(w, http.StatusBadRequest, "invalid_json", "Request body must be valid JSON.")
+			return
+		}
+		req.Email = strings.TrimSpace(req.Email)
+		if req.Email == "" || req.Password == "" {
+			writeValidationError(w, map[string]string{"credentials": "Email and password are required."})
+			return
+		}
+
+		// One message for both "no such email" and "wrong password", so the
+		// response never reveals whether an email has an account.
+		invalid := func() {
+			writeError(w, http.StatusUnauthorized, "invalid_credentials", "Invalid email or password.")
+		}
+
+		user, err := users.GetUserByEmail(r.Context(), req.Email)
+		switch {
+		case errors.Is(err, store.ErrNotFound):
+			auth.WasteTime(req.Password) // same response time as a wrong password
+			invalid()
+			return
+		case err != nil:
+			slog.Error("login: get user", "err", err)
+			writeError(w, http.StatusInternalServerError, "internal", "Something went wrong.")
+			return
+		}
+
+		ok, err := auth.CheckPassword(user.PasswordHash, req.Password)
+		if err != nil {
+			slog.Error("login: check password", "err", err, "user_id", user.ID)
+			writeError(w, http.StatusInternalServerError, "internal", "Something went wrong.")
+			return
+		}
+		if !ok {
+			invalid()
+			return
+		}
+
+		accessToken, accessExpires, err := tokens.IssueAccessToken(user.ID)
+		if err != nil {
+			slog.Error("login: issue access token", "err", err)
+			writeError(w, http.StatusInternalServerError, "internal", "Something went wrong.")
+			return
+		}
+
+		refreshToken, refreshHash, err := auth.NewRefreshToken()
+		if err != nil {
+			slog.Error("login: new refresh token", "err", err)
+			writeError(w, http.StatusInternalServerError, "internal", "Something went wrong.")
+			return
+		}
+		refreshExpires := time.Now().Add(auth.RefreshTokenTTL)
+		if err := users.CreateRefreshToken(r.Context(), user.ID, refreshHash, refreshExpires); err != nil {
+			slog.Error("login: store refresh token", "err", err)
+			writeError(w, http.StatusInternalServerError, "internal", "Something went wrong.")
+			return
+		}
+
+		// The cookie must be set before writeJSON calls WriteHeader.
+		http.SetCookie(w, &http.Cookie{
+			Name:    refreshCookieName,
+			Value:   refreshToken,
+			Path:    "/",
+			Expires: refreshExpires,
+			// HttpOnly: JavaScript can't read it, so an XSS bug can't steal it.
+			HttpOnly: true,
+			// Secure: only sent over HTTPS. Browsers treat http://localhost as secure,
+			// so this still works in development.
+			Secure: secureCookies,
+			// Strict: never sent on requests started by other sites (CSRF protection).
+			SameSite: http.SameSiteStrictMode,
+		})
+
+		writeJSON(w, http.StatusOK, loginResponse{
+			AccessToken: accessToken,
+			TokenType:   "Bearer",
+			ExpiresAt:   accessExpires,
+			User: userJSON{
+				ID:        user.ID,
+				Email:     user.Email,
+				Name:      user.Name,
+				CreatedAt: user.CreatedAt,
+			},
+		})
+	}
 }

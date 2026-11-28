@@ -24,6 +24,7 @@ services:
     build: ./backend
     environment:
       DATABASE_URL: postgres://pulse:pulse@postgres:5432/pulse?sslmode=disable
+      JWT_SECRET: dev-only-jwt-secret-change-me-0123456789 # local only, never a real secret
     ports:
       - "8080:8080"
     depends_on:

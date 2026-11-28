@@ -6,7 +6,9 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"time"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
 
@@ -92,4 +94,33 @@ func (s *Store) CreateAccount(ctx context.Context, p CreateAccountParams) (Accou
 func isUniqueViolation(err error) bool {
 	var pgErr *pgconn.PgError
 	return errors.As(err, &pgErr) && pgErr.Code == "23505"
+}
+
+// ErrNotFound means the row asked for doesn't exist. Callers check it with errors.Is
+// instead of depending on pgx.ErrNoRows, so the HTTP layer never imports pgx.
+var ErrNotFound = errors.New("not found")
+
+// GetUserByEmail returns the user including password_hash, for login only.
+func (s *Store) GetUserByEmail(ctx context.Context, email string) (db.User, error) {
+	user, err := s.q.GetUserByEmail(ctx, email)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return db.User{}, ErrNotFound
+	}
+	if err != nil {
+		return db.User{}, fmt.Errorf("get user by email: %w", err)
+	}
+	return user, nil
+}
+
+// CreateRefreshToken stores the hash of a refresh token for userID.
+func (s *Store) CreateRefreshToken(ctx context.Context, userID int64, tokenHash []byte, expiresAt time.Time) error {
+	err := s.q.CreateRefreshToken(ctx, db.CreateRefreshTokenParams{
+		UserID:    userID,
+		TokenHash: tokenHash,
+		ExpiresAt: expiresAt,
+	})
+	if err != nil {
+		return fmt.Errorf("create refresh token: %w", err)
+	}
+	return nil
 }

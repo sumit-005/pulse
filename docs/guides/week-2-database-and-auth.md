@@ -287,6 +287,81 @@ A JWT is **signed, not encrypted**. Anyone can decode it (try jwt.io) and read t
 
 ---
 
+## 6. Middleware, `/me`, refresh and logout
+
+**Files:** [`backend/cmd/api/middleware.go`](../../backend/cmd/api/middleware.go), [`backend/cmd/api/auth.go`](../../backend/cmd/api/auth.go), [`backend/internal/store/tokens.go`](../../backend/internal/store/tokens.go)
+
+### Middleware
+
+Middleware is a function that wraps a handler and returns a new one:
+
+```go
+func(next http.Handler) http.Handler
+```
+
+It runs code before (and optionally after) calling `next`. Auth, logging and request ids are all middleware. `requireAuth`:
+
+1. Reads `Authorization: Bearer <token>` (`strings.CutPrefix` returns the rest and whether the prefix was there).
+2. Parses the JWT. Invalid or expired → 401 with a `WWW-Authenticate` header, and `next` never runs.
+3. Puts the user id into the request's **context** and calls `next` with the new request.
+
+### Passing data through `context`
+
+`context.WithValue` returns a **new** context carrying the value; `r.WithContext` returns a new request with it. Nothing is mutated.
+
+- The key is an **unexported type** (`type ctxKey int`). A plain string like `"userID"` could collide with a key from any other package; a private type can't.
+- `userIDFrom(ctx)` reads it back with a **type assertion** (`.(int64)`). Context values are stored as `any`, and the two-value form returns `ok = false` instead of panicking.
+- Use context values only for request-scoped data like this (user id, request id), never for optional function parameters.
+
+With the standard router, each protected route is wrapped by hand: `mux.Handle("GET /me", authed(handleMe(st)))`. chi in Week 3 applies middleware to a whole group of routes.
+
+### `GET /me`
+
+The first protected endpoint: the user plus their organizations and roles. If the token is valid but the account was deleted since, it answers 401. If the handler is ever mounted without `requireAuth`, there's no user id in the context; that's a programming bug, so it's a 500 and an error log, not a 401.
+
+### Refresh with rotation
+
+The access token lives in the dashboard's memory, so it is lost on reload and expires every 15 minutes. `POST /auth/refresh` trades the refresh cookie for a new access token **and a new refresh cookie**. Each refresh token works exactly once: that's **rotation**.
+
+In one transaction ([`RotateRefreshToken`](../../backend/internal/store/tokens.go)):
+
+1. Find the token by hash and lock the row with `SELECT ... FOR UPDATE`, so two simultaneous refreshes can't both use it.
+2. Unknown or expired → 401, cookie cleared.
+3. **Already revoked → reuse.** Revoke every refresh token the user has, commit, then 401.
+4. Otherwise revoke the old one and insert the new one.
+
+**Why reuse detection matters.** Say an attacker copies a cookie. Whoever refreshes first gets a new token; the other one then presents the old, revoked token, which trips step 3 and logs **both** out. The theft is cut short and shows in the logs as a warning.
+
+**Trade-off:** two browser tabs refreshing at the same instant with the same cookie look like reuse and log the user out. The dashboard (Week 5) will make sure only one refresh runs at a time. Some systems add a few seconds of grace instead.
+
+### Nullable columns in sqlc
+
+`revoked_at` can be NULL, so sqlc gives it `pgtype.Timestamptz`, which has a `Valid` field: `Valid == true` means "not NULL". NOT NULL timestamps stay plain `time.Time` (see `sqlc.yaml`).
+
+### Logout
+
+`POST /auth/logout` revokes the refresh token in the database and deletes the cookie (a cookie with the same name and path and `Max-Age=0`). It always answers **204**, even with no cookie: logging out twice isn't an error. This property, where repeating a request has the same effect as doing it once, is called **idempotency**.
+
+The access token still works until it expires (at most 15 minutes). That's the trade-off from [decision 0003](../decisions/0003-access-and-refresh-tokens.md); the dashboard simply forgets it.
+
+### `COOKIE_SECURE` in development
+
+Browsers send `Secure` cookies to `http://localhost`, but some tools (the VS Code REST Client, curl) only send them over https. `make api` sets `COOKIE_SECURE=false` for local development only; everywhere else the API defaults to Secure.
+
+### Verified end to end
+
+| Step | Result |
+|---|---|
+| `/me` with token | 200, user + organization with role `owner` |
+| `/me` without or with a junk token | 401 + `WWW-Authenticate` |
+| Refresh | 200, new access token, cookie changed |
+| Replay the old cookie | 401; every token for the user revoked |
+| The new cookie after that | 401 (revoked by the theft response) |
+| Logout | 204, cookie deleted; refresh afterwards → 401 |
+| Logout again | 204 |
+
+---
+
 ## Testing approach
 
 - **Table-driven tests:** each row of a table is one scenario; a loop runs them with `t.Run`, so each has its own name in the output.
@@ -315,3 +390,6 @@ A JWT is **signed, not encrypted**. Anyone can decode it (try jwt.io) and read t
 8. What does each cookie flag protect against?
 9. Why build `userJSON` instead of returning `db.User`?
 10. How does `fakeAccounts` stand in for the database without an `implements` keyword?
+11. Why is the context key an unexported type and not the string `"userID"`?
+12. What does refresh-token rotation protect against, and what does `FOR UPDATE` add?
+13. Why does logout return 204 even when there is no cookie?

@@ -51,5 +51,21 @@ Content-Type: application/json
   "password": "wrong-password"
 }
 
-# The access token from the login above, reused by protected endpoints (coming in chunk 6):
+# The access token from the login above, reused by protected endpoints.
+# Run "Log in" first; after a refresh, run it again (or use the refresh response).
 @accessToken = {{login.response.body.accessToken}}
+
+### Who am I? (protected: needs the access token)
+GET {{baseUrl}}/me
+Authorization: Bearer {{accessToken}}
+
+### Who am I, without a token (401)
+GET {{baseUrl}}/me
+
+### Refresh: trade the cookie for a new access token and a new cookie.
+# REST Client keeps cookies between requests, so the cookie from "Log in" is sent automatically.
+# Send it twice: both work, because each response brings a fresh cookie.
+POST {{baseUrl}}/auth/refresh
+
+### Log out: revokes the refresh cookie (204). A refresh after this gives 401.
+POST {{baseUrl}}/auth/logout

@@ -116,5 +116,12 @@ func newRouter(pool *pgxpool.Pool, tokens *auth.TokenIssuer, secureCookies bool)
 	st := store.New(pool)
 	mux.HandleFunc("POST /auth/signup", handleSignup(st))
 	mux.HandleFunc("POST /auth/login", handleLogin(st, tokens, secureCookies))
+	mux.HandleFunc("POST /auth/refresh", handleRefresh(st, tokens, secureCookies))
+	mux.HandleFunc("POST /auth/logout", handleLogout(st, secureCookies))
+
+	// Protected routes: wrap each handler with requireAuth.
+	// chi (Week 3) will let us apply it to a whole group of routes at once.
+	authed := requireAuth(tokens)
+	mux.Handle("GET /me", authed(handleMe(st)))
 	return mux
 }

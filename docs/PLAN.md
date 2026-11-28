@@ -22,11 +22,11 @@ Goal: a working single-service product. Log in, add monitors, see them checked, 
 - [x] Docker Compose with Postgres
 
 ### Week 2: Database and auth
-- [ ] golang-migrate migrations for users, organizations
-- [ ] sqlc generating typed queries over pgx
-- [ ] Sign up and log in: bcrypt, JWT access token, refresh token in an httpOnly cookie
-- [ ] Auth middleware that puts the user into context
-- [ ] Table-driven handler tests with httptest
+- [x] golang-migrate migrations for users, organizations
+- [x] sqlc generating typed queries over pgx
+- [x] Sign up and log in: bcrypt, JWT access token, refresh token in an httpOnly cookie
+- [x] Auth middleware that puts the user into context
+- [x] Table-driven handler tests with httptest
 
 ### Week 3: Monitors API
 - [ ] Monitors CRUD (URL, method, interval, timeout, expected status)

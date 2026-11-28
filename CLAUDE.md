@@ -14,8 +14,8 @@ Pulse is a website uptime and incident platform. It is a **learning project**: t
 ## Current status
 
 - Phase 1, Week 1 done: `GET /healthz` server with graceful shutdown, Postgres in Docker, dashboard calling the API through the Vite proxy.
-- Week 2 chunks done: (1) migrations for organizations, users, memberships; (2) sqlc queries + pgx; (3) pgxpool, `/healthz` liveness vs `/readyz` readiness; (4) `POST /auth/signup` (bcrypt, one transaction, consistent error format); (5) `POST /auth/login` (JWT access token 15 min, hashed refresh token in an httpOnly cookie, timing-safe). Chunk 5 and `backend/requests.http` were left uncommitted while the owner reviews the code.
-- Next: chunk 6 — auth middleware (user ID in context), `GET /me`, `POST /auth/refresh` (rotate the refresh token), `POST /auth/logout`. Then Week 3.
+- Week 2 chunks done: (1) migrations for organizations, users, memberships; (2) sqlc queries + pgx; (3) pgxpool, `/healthz` liveness vs `/readyz` readiness; (4) `POST /auth/signup` (bcrypt, one transaction, consistent error format); (5) `POST /auth/login` (JWT access token 15 min, hashed refresh token in an httpOnly cookie, timing-safe); (6) `requireAuth` middleware, `GET /me`, `POST /auth/refresh` (rotation with reuse detection), `POST /auth/logout`. Week 2 is complete.
+- Next: Week 3 — monitors CRUD, validation, cursor pagination, switch routing to chi, slog request IDs.
 
 ## Stack
 

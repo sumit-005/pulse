@@ -237,19 +237,7 @@ func handleLogin(users loginStore, tokens accessTokenIssuer, secureCookies bool)
 		}
 
 		// The cookie must be set before writeJSON calls WriteHeader.
-		http.SetCookie(w, &http.Cookie{
-			Name:    refreshCookieName,
-			Value:   refreshToken,
-			Path:    "/",
-			Expires: refreshExpires,
-			// HttpOnly: JavaScript can't read it, so an XSS bug can't steal it.
-			HttpOnly: true,
-			// Secure: only sent over HTTPS. Browsers treat http://localhost as secure,
-			// so this still works in development.
-			Secure: secureCookies,
-			// Strict: never sent on requests started by other sites (CSRF protection).
-			SameSite: http.SameSiteStrictMode,
-		})
+		setRefreshCookie(w, refreshToken, refreshExpires, secureCookies)
 
 		writeJSON(w, http.StatusOK, loginResponse{
 			AccessToken: accessToken,
@@ -261,6 +249,184 @@ func handleLogin(users loginStore, tokens accessTokenIssuer, secureCookies bool)
 				Name:      user.Name,
 				CreatedAt: user.CreatedAt,
 			},
+		})
+	}
+}
+
+// setRefreshCookie puts the refresh token in a locked-down cookie.
+func setRefreshCookie(w http.ResponseWriter, token string, expires time.Time, secure bool) {
+	http.SetCookie(w, &http.Cookie{
+		Name:    refreshCookieName,
+		Value:   token,
+		Path:    "/",
+		Expires: expires,
+		// HttpOnly: JavaScript can't read it, so an XSS bug can't steal it.
+		HttpOnly: true,
+		// Secure: only sent over HTTPS. Browsers treat http://localhost as secure.
+		Secure: secure,
+		// Strict: never sent on requests started by other sites (CSRF protection).
+		SameSite: http.SameSiteStrictMode,
+	})
+}
+
+// clearRefreshCookie tells the browser to delete the cookie. A cookie is deleted by
+// sending one with the same name and path and MaxAge < 0 (Go writes "Max-Age=0").
+func clearRefreshCookie(w http.ResponseWriter, secure bool) {
+	http.SetCookie(w, &http.Cookie{
+		Name:     refreshCookieName,
+		Value:    "",
+		Path:     "/",
+		MaxAge:   -1,
+		HttpOnly: true,
+		Secure:   secure,
+		SameSite: http.SameSiteStrictMode,
+	})
+}
+
+// ---- Refresh ----
+
+type refreshStore interface {
+	RotateRefreshToken(ctx context.Context, oldHash, newHash []byte, newExpiresAt time.Time) (int64, error)
+}
+
+type tokenResponse struct {
+	AccessToken string    `json:"accessToken"`
+	TokenType   string    `json:"tokenType"`
+	ExpiresAt   time.Time `json:"expiresAt"`
+}
+
+// handleRefresh exchanges the refresh cookie for a new access token and a new refresh
+// cookie. The dashboard calls it when the access token expires, and on page load
+// (the access token lives in memory, so a reload loses it).
+func handleRefresh(sessions refreshStore, tokens accessTokenIssuer, secureCookies bool) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		cookie, err := r.Cookie(refreshCookieName)
+		if err != nil || cookie.Value == "" {
+			writeError(w, http.StatusUnauthorized, "invalid_refresh_token", "Please log in again.")
+			return
+		}
+
+		newToken, newHash, err := auth.NewRefreshToken()
+		if err != nil {
+			slog.Error("refresh: new refresh token", "err", err)
+			writeError(w, http.StatusInternalServerError, "internal", "Something went wrong.")
+			return
+		}
+		newExpires := time.Now().Add(auth.RefreshTokenTTL)
+
+		userID, err := sessions.RotateRefreshToken(r.Context(), auth.HashRefreshToken(cookie.Value), newHash, newExpires)
+		switch {
+		case errors.Is(err, store.ErrRefreshTokenReused):
+			// Worth a warning: this is what a stolen token looks like.
+			slog.Warn("refresh token reused; all sessions for the user revoked")
+			clearRefreshCookie(w, secureCookies)
+			writeError(w, http.StatusUnauthorized, "invalid_refresh_token", "Please log in again.")
+			return
+		case errors.Is(err, store.ErrInvalidRefreshToken):
+			clearRefreshCookie(w, secureCookies)
+			writeError(w, http.StatusUnauthorized, "invalid_refresh_token", "Please log in again.")
+			return
+		case err != nil:
+			slog.Error("refresh: rotate token", "err", err)
+			writeError(w, http.StatusInternalServerError, "internal", "Something went wrong.")
+			return
+		}
+
+		accessToken, accessExpires, err := tokens.IssueAccessToken(userID)
+		if err != nil {
+			slog.Error("refresh: issue access token", "err", err)
+			writeError(w, http.StatusInternalServerError, "internal", "Something went wrong.")
+			return
+		}
+
+		setRefreshCookie(w, newToken, newExpires, secureCookies)
+		writeJSON(w, http.StatusOK, tokenResponse{
+			AccessToken: accessToken,
+			TokenType:   "Bearer",
+			ExpiresAt:   accessExpires,
+		})
+	}
+}
+
+// ---- Logout ----
+
+type logoutStore interface {
+	RevokeRefreshToken(ctx context.Context, tokenHash []byte) error
+}
+
+// handleLogout revokes the refresh token and deletes the cookie. It always answers 204,
+// even with no cookie: logging out twice is not an error (the operation is idempotent).
+// The access token stays valid until it expires (at most 15 minutes); the dashboard
+// simply forgets it.
+func handleLogout(sessions logoutStore, secureCookies bool) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		if cookie, err := r.Cookie(refreshCookieName); err == nil && cookie.Value != "" {
+			if err := sessions.RevokeRefreshToken(r.Context(), auth.HashRefreshToken(cookie.Value)); err != nil {
+				slog.Error("logout: revoke token", "err", err)
+				writeError(w, http.StatusInternalServerError, "internal", "Something went wrong.")
+				return
+			}
+		}
+		clearRefreshCookie(w, secureCookies)
+		w.WriteHeader(http.StatusNoContent)
+	}
+}
+
+// ---- Me ----
+
+type meStore interface {
+	GetMe(ctx context.Context, userID int64) (store.Me, error)
+}
+
+type meResponse struct {
+	User          userJSON            `json:"user"`
+	Organizations []membershipOrgJSON `json:"organizations"`
+}
+
+type membershipOrgJSON struct {
+	ID   int64  `json:"id"`
+	Name string `json:"name"`
+	Role string `json:"role"`
+}
+
+// handleMe returns the logged-in user. It must be mounted behind requireAuth.
+func handleMe(users meStore) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		userID, ok := userIDFrom(r.Context())
+		if !ok {
+			// Only happens if someone forgets requireAuth in the router: a bug, not a client error.
+			slog.Error("me: no user id in context; is requireAuth missing?")
+			writeError(w, http.StatusInternalServerError, "internal", "Something went wrong.")
+			return
+		}
+
+		me, err := users.GetMe(r.Context(), userID)
+		switch {
+		case errors.Is(err, store.ErrNotFound):
+			// Valid token, but the account has since been deleted.
+			unauthorized(w)
+			return
+		case err != nil:
+			slog.Error("me: load user", "err", err, "user_id", userID)
+			writeError(w, http.StatusInternalServerError, "internal", "Something went wrong.")
+			return
+		}
+
+		// make with length 0 and capacity len(...): JSON shows [] rather than null
+		// when there are none, and append never has to grow the slice.
+		orgs := make([]membershipOrgJSON, 0, len(me.Organizations))
+		for _, o := range me.Organizations {
+			orgs = append(orgs, membershipOrgJSON{ID: o.ID, Name: o.Name, Role: o.Role})
+		}
+
+		writeJSON(w, http.StatusOK, meResponse{
+			User: userJSON{
+				ID:        me.User.ID,
+				Email:     me.User.Email,
+				Name:      me.User.Name,
+				CreatedAt: me.User.CreatedAt,
+			},
+			Organizations: orgs,
 		})
 	}
 }
